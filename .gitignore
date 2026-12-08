@@ -19,6 +19,7 @@
 
 # production
 /build
+/qnx/bin/
 
 # misc
 .DS_Store

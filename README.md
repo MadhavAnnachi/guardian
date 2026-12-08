@@ -12,7 +12,7 @@ This repository currently ships the **host-side** slice from the team brief:
 
 Raspberry Pi / native QNX IPC / Pico watchdog come next. The protocol they will speak is documented in [`qnx/PROTOCOL.md`](qnx/PROTOCOL.md).
 
-## Quick start
+## Quick start (host lab)
 
 ```bash
 npm install
@@ -20,6 +20,16 @@ npm run dev
 ```
 
 Open [http://127.0.0.1:4747](http://127.0.0.1:4747).
+
+## QNX / Pi skeleton
+
+```bash
+cd qnx
+make test
+make demo
+```
+
+See [`qnx/README.md`](qnx/README.md) and teammate briefs under [`docs/team/`](docs/team/).
 
 ## How to demo
 
