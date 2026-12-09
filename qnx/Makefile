@@ -6,6 +6,9 @@
 #   make demo          # supervisor + rt wall demo
 #   make demo-dropout
 #
+# QNX 8.0 Pi, native (gcc on target):
+#   make pi
+#
 # QNX SDP 8.0 (on a machine with q++):
 #   make qnx
 #   # or: make qnx QNX_ARCH=aarch64le
@@ -18,7 +21,7 @@ SRC_COMMON = src/guardian_policy.c src/guardian_time.c
 SRC_HOST_IPC = src/guardian_ipc_host.c
 SRC_QNX_IPC = src/guardian_ipc_qnx.c
 
-.PHONY: all host qnx test demo demo-dropout demo-death clean
+.PHONY: all host qnx pi test demo demo-dropout demo-death clean
 
 all: host test
 
@@ -58,6 +61,25 @@ demo-dropout: host
 
 demo-death: host
 	$(call run-demo,death)
+
+# Native build on the QNX 8.0 Pi itself (its gcc is QNX clang; no qcc/q++).
+#   make pi
+PI_CC ?= gcc
+PI_LDFLAGS ?= -lm
+
+pi: bin/pi/guardian_supervisor bin/pi/guardian_rt bin/pi/test_policy
+
+bin/pi:
+	mkdir -p bin/pi
+
+bin/pi/guardian_supervisor: $(SRC_COMMON) $(SRC_QNX_IPC) src/guardian_supervisor_main.c | bin/pi
+	$(PI_CC) $(CFLAGS) -o $@ $(SRC_COMMON) $(SRC_QNX_IPC) src/guardian_supervisor_main.c $(PI_LDFLAGS)
+
+bin/pi/guardian_rt: $(SRC_COMMON) $(SRC_QNX_IPC) src/guardian_rt_main.c | bin/pi
+	$(PI_CC) $(CFLAGS) -o $@ $(SRC_COMMON) $(SRC_QNX_IPC) src/guardian_rt_main.c $(PI_LDFLAGS)
+
+bin/pi/test_policy: src/guardian_policy.c tests/test_policy.c | bin/pi
+	$(PI_CC) $(CFLAGS) -o $@ src/guardian_policy.c tests/test_policy.c $(PI_LDFLAGS)
 
 # Cross/native QNX build when SDP is available.
 QNX_ARCH ?= aarch64le

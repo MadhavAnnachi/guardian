@@ -5,10 +5,16 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/dispatch.h>
 #include <sys/neutrino.h>
 #include <time.h>
 
+/* ConnectAttach(0, 0, ...) only reaches the caller's own process, so the
+ * supervisor registers by name and the controller finds it with name_open. */
+#define GUARDIAN_QNX_NAME "guardian_supervisor"
+
 struct guardian_channel {
+  name_attach_t *attach;
   int chid;
 };
 
@@ -19,18 +25,19 @@ struct guardian_connection {
 int guardian_channel_create(guardian_channel_t **out) {
   guardian_channel_t *ch = calloc(1, sizeof(*ch));
   if (!ch) return -1;
-  ch->chid = ChannelCreate(0);
-  if (ch->chid < 0) {
+  ch->attach = name_attach(NULL, GUARDIAN_QNX_NAME, 0);
+  if (!ch->attach) {
     free(ch);
     return -1;
   }
+  ch->chid = ch->attach->chid;
   *out = ch;
   return 0;
 }
 
 void guardian_channel_destroy(guardian_channel_t *ch) {
   if (!ch) return;
-  ChannelDestroy(ch->chid);
+  name_detach(ch->attach, 0);
   free(ch);
 }
 
@@ -48,9 +55,8 @@ int guardian_channel_receive(
   if (!ch || !buf || !nbytes || !rcvid) return -1;
 
   if (timeout_ns >= 0) {
-    struct timespec ts;
-    ts.tv_sec = (time_t)(timeout_ns / 1000000000LL);
-    ts.tv_nsec = (long)(timeout_ns % 1000000000LL);
+    /* QNX TimerTimeout takes a 64-bit nanosecond count, not a timespec. */
+    uint64_t ts = (uint64_t)timeout_ns;
     if (TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_RECEIVE, NULL, &ts, NULL) !=
         0) {
       return -1;
@@ -62,6 +68,7 @@ int guardian_channel_receive(
     if (errno == ETIMEDOUT) return 1;
     return -1;
   }
+  if (id == 0) return 1; /* pulse (e.g. client disconnect): no command */
   *rcvid = id;
   *nbytes = buf_cap;
   return 0;
@@ -79,7 +86,8 @@ int guardian_channel_reply(
 int guardian_connect(int channel_id, guardian_connection_t **out) {
   guardian_connection_t *c = calloc(1, sizeof(*c));
   if (!c) return -1;
-  c->coid = ConnectAttach(0, 0, channel_id, _NTO_SIDE_CHANNEL, 0);
+  (void)channel_id; /* located by name, not by chid */
+  c->coid = name_open(GUARDIAN_QNX_NAME, 0);
   if (c->coid < 0) {
     free(c);
     return -1;
@@ -90,7 +98,7 @@ int guardian_connect(int channel_id, guardian_connection_t **out) {
 
 void guardian_disconnect(guardian_connection_t *conn) {
   if (!conn) return;
-  ConnectDetach(conn->coid);
+  name_close(conn->coid);
   free(conn);
 }
 
@@ -105,9 +113,7 @@ int guardian_send(
   if (!conn || !tx) return -1;
 
   if (timeout_ns > 0) {
-    struct timespec ts;
-    ts.tv_sec = (time_t)(timeout_ns / 1000000000LL);
-    ts.tv_nsec = (long)(timeout_ns % 1000000000LL);
+    uint64_t ts = (uint64_t)timeout_ns;
     /* Bound the send so a wedged supervisor cannot stall the controller forever. */
     if (TimerTimeout(
             CLOCK_MONOTONIC,
