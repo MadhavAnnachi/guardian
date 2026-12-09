@@ -15,6 +15,7 @@
 
 struct guardian_channel {
   name_attach_t *attach;
+  dispatch_t *dpp;
   int chid;
 };
 
@@ -25,12 +26,22 @@ struct guardian_connection {
 int guardian_channel_create(guardian_channel_t **out) {
   guardian_channel_t *ch = calloc(1, sizeof(*ch));
   if (!ch) return -1;
-  ch->attach = name_attach(NULL, GUARDIAN_QNX_NAME, 0);
-  if (!ch->attach) {
+  /* By default QNX lowers a receiver to the sender's priority on every
+   * message, so a supervisor started at 20 dropped to the controller's 15.
+   * _NTO_CHF_FIXED_PRIORITY keeps the supervisor at its own priority. */
+  ch->chid = ChannelCreate(_NTO_CHF_FIXED_PRIORITY);
+  if (ch->chid < 0) {
     free(ch);
     return -1;
   }
-  ch->chid = ch->attach->chid;
+  ch->dpp = dispatch_create_channel(ch->chid, 0);
+  ch->attach = ch->dpp ? name_attach(ch->dpp, GUARDIAN_QNX_NAME, 0) : NULL;
+  if (!ch->attach) {
+    if (ch->dpp) dispatch_destroy(ch->dpp);
+    ChannelDestroy(ch->chid);
+    free(ch);
+    return -1;
+  }
   *out = ch;
   return 0;
 }
@@ -38,6 +49,8 @@ int guardian_channel_create(guardian_channel_t **out) {
 void guardian_channel_destroy(guardian_channel_t *ch) {
   if (!ch) return;
   name_detach(ch->attach, 0);
+  dispatch_destroy(ch->dpp);
+  ChannelDestroy(ch->chid);
   free(ch);
 }
 

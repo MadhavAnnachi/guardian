@@ -143,6 +143,79 @@ export interface PiPeer {
   port: number;
 }
 
+/**
+ * Order tracking for GUQ1 reports. Wi-Fi can deliver UDP datagrams out of
+ * order; an older report must not roll the dashboard back to an older arm
+ * state (phantom "ARMED → DISARMED → ARMED").
+ */
+export interface PiOrderState {
+  sessionId: number;
+  lastSequence: number;
+  /** Pi CLOCK_MONOTONIC of the newest accepted report (ns). */
+  lastGeneratedAtNs: bigint;
+  retiredSessions: number[];
+}
+
+export type PiReportOrder = "in-order" | "new-session" | "stale";
+
+const RETIRED_SESSION_LIMIT = 8;
+
+export function createPiOrderState(): PiOrderState {
+  return {
+    sessionId: 0,
+    lastSequence: 0,
+    lastGeneratedAtNs: BigInt("0"),
+    retiredSessions: [],
+  };
+}
+
+/** True when `seq` is after `last` in uint32 sequence space (wrap-safe). */
+export function sequenceAfter(seq: number, last: number): boolean {
+  const delta = (seq - last) >>> 0;
+  return delta !== 0 && delta < 0x80000000;
+}
+
+/**
+ * Classify a report. Same session: in order only if its sequence advanced.
+ * Other session: a restarted guardian_rt has a new session and a later Pi
+ * clock stamp (same boot), so accept it as a new session and retire the
+ * current one; a late datagram from a retired session is stale.
+ */
+export function classifyPiReport(
+  state: PiOrderState,
+  sessionId: number,
+  sequence: number,
+  generatedAtNs: bigint,
+): PiReportOrder {
+  if (state.sessionId !== 0 && sessionId === state.sessionId) {
+    if (!sequenceAfter(sequence, state.lastSequence)) return "stale";
+    state.lastSequence = sequence;
+    if (generatedAtNs > state.lastGeneratedAtNs) {
+      state.lastGeneratedAtNs = generatedAtNs;
+    }
+    return "in-order";
+  }
+  if (state.retiredSessions.includes(sessionId)) return "stale";
+  if (
+    state.sessionId !== 0 &&
+    state.lastGeneratedAtNs !== BigInt("0") &&
+    generatedAtNs < state.lastGeneratedAtNs
+  ) {
+    // Unknown session, but older than what we have: a late old report.
+    return "stale";
+  }
+  if (state.sessionId !== 0) {
+    state.retiredSessions.push(state.sessionId);
+    if (state.retiredSessions.length > RETIRED_SESSION_LIMIT) {
+      state.retiredSessions.shift();
+    }
+  }
+  state.sessionId = sessionId;
+  state.lastSequence = sequence;
+  state.lastGeneratedAtNs = generatedAtNs;
+  return "new-session";
+}
+
 /** One UDP socket on the LAN. The dashboard itself stays on 127.0.0.1. */
 export class PiLinkSocket {
   private socket: dgram.Socket | null = null;

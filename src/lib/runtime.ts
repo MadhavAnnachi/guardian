@@ -4,8 +4,11 @@ import {
   PI_FLAG_SUPERVISOR_DOWN,
   PI_LINK_PORT,
   PiLinkSocket,
+  classifyPiReport,
+  createPiOrderState,
   msToNs,
   nsToMs,
+  type PiOrderState,
   type PiPeer,
   type PiRequest,
 } from "@/lib/pi-link";
@@ -56,6 +59,8 @@ type PiState = {
   supervisorDown: boolean;
   silent: boolean;
   error: string | null;
+  order: PiOrderState;
+  outOfOrder: number;
 };
 
 function emptyPiState(rearmToken = 0, disarmToken = 0): PiState {
@@ -78,6 +83,8 @@ function emptyPiState(rearmToken = 0, disarmToken = 0): PiState {
     supervisorDown: false,
     silent: false,
     error: null,
+    order: createPiOrderState(),
+    outOfOrder: 0,
   };
 }
 
@@ -361,7 +368,20 @@ export class GuardianRuntime {
   private handlePiRequest(req: PiRequest, peer: PiPeer): void {
     const now = performance.now();
     const pi = this.pi;
-    if (req.sessionId !== pi.sessionId) {
+    const order = classifyPiReport(
+      pi.order,
+      req.sessionId,
+      req.sequence,
+      req.generatedAtNs,
+    );
+    if (order === "stale") {
+      // Late/reordered datagram: the link is alive, but it carries an older
+      // status. Do not answer it or let it change the displayed state.
+      pi.outOfOrder += 1;
+      pi.lastAtMs = now;
+      return;
+    }
+    if (order === "new-session") {
       pi.sessionId = req.sessionId;
       pi.lastArm = null;
       this.pushEvent(
