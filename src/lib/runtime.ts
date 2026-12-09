@@ -1,6 +1,8 @@
-import { clamp } from "@/lib/physics";
+import { clamp, springDamperForce } from "@/lib/physics";
 import {
   DEFAULT_CONFIG,
+  authorityFromAge,
+  type ActuatorPolicy,
   type FaultScenario,
   type GuardianConfig,
   type RuntimeSnapshot,
@@ -9,6 +11,7 @@ import {
 } from "@/lib/protocol";
 import { RemoteSimulator } from "@/lib/remote-sim";
 import {
+  adoptSession,
   createSupervisorState,
   supervise,
   tryRearm,
@@ -21,13 +24,20 @@ const LATE_WINDOW = 400;
 
 type GlobalGuardian = {
   runtime?: GuardianRuntime;
+  version?: number;
+  nextBootId?: number;
 };
+
+const RUNTIME_VERSION = 7;
+/** Node on Windows will not honor a 4 ms timer. The QNX target stays 250 Hz. */
+const HOST_TIMER_FLOOR_MS = 16;
 
 function globals(): GlobalGuardian {
   return globalThis as typeof globalThis & GlobalGuardian;
 }
 
 export class GuardianRuntime {
+  private readonly bootId: number;
   private config: GuardianConfig = { ...DEFAULT_CONFIG };
   private remote = new RemoteSimulator(this.config);
   private supervisor: SupervisorState = createSupervisorState();
@@ -38,6 +48,10 @@ export class GuardianRuntime {
   private startMs = 0;
   private paddleAngle = 0;
   private scenario: FaultScenario = "healthy";
+  private policy: ActuatorPolicy = "guardian";
+  private revision = 0;
+  private prevAngle: number | null = null;
+  private prevAngleAtMs = 0;
   private controllerAlive = true;
   private history: TelemetrySample[] = [];
   private lateness: number[] = [];
@@ -51,6 +65,9 @@ export class GuardianRuntime {
   private faultInjectedAtMs: number | null = null;
 
   constructor() {
+    const g = globals();
+    g.nextBootId = (g.nextBootId ?? 0) + 1;
+    this.bootId = g.nextBootId;
     this.lastSample = this.emptySample(0);
   }
 
@@ -68,7 +85,16 @@ export class GuardianRuntime {
     this.pushEvent("runtime started (host mock of QNX control loop)");
     // Prime one tick so re-arm is available immediately at neutral pose.
     this.tick();
-    this.timer = setInterval(() => this.tick(), this.config.periodMs);
+    this.armTimer();
+  }
+
+  private hostIntervalMs(): number {
+    return Math.max(this.config.periodMs, HOST_TIMER_FLOOR_MS);
+  }
+
+  private armTimer(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = setInterval(() => this.tick(), this.hostIntervalMs());
   }
 
   stop(): void {
@@ -87,6 +113,7 @@ export class GuardianRuntime {
     this.sequence = 0;
     this.paddleAngle = 0;
     this.scenario = "healthy";
+    this.policy = "guardian";
     this.controllerAlive = true;
     this.history = [];
     this.lateness = [];
@@ -96,6 +123,8 @@ export class GuardianRuntime {
     this.lastInfoAgeMs = Number.POSITIVE_INFINITY;
     this.lastHadPacket = false;
     this.faultInjectedAtMs = null;
+    this.prevAngle = null;
+    this.prevAngleAtMs = 0;
     this.lastSample = this.emptySample(0);
     this.pushEvent("runtime reset — disarmed");
     this.start();
@@ -103,20 +132,20 @@ export class GuardianRuntime {
 
   setPaddleAngle(angle: number): void {
     this.paddleAngle = clamp(angle, -0.2, 1.2);
+    this.bump();
   }
 
   setWallPosition(position: number): void {
     this.config.wallPosition = clamp(position, 0.05, 1.0);
     this.remote.updateConfig(this.config);
+    this.bump();
   }
 
   updateThresholds(partial: Partial<GuardianConfig>): void {
     this.config = { ...this.config, ...partial };
     this.remote.updateConfig(this.config);
-    if (this.running && this.timer) {
-      clearInterval(this.timer);
-      this.timer = setInterval(() => this.tick(), this.config.periodMs);
-    }
+    if (this.running && this.timer) this.armTimer();
+    this.bump();
   }
 
   setScenario(scenario: FaultScenario): void {
@@ -141,7 +170,7 @@ export class GuardianRuntime {
         this.pushEvent("scenario: network dropout — expect fade then disarm");
         break;
       case "stale_reconnect":
-        this.remote.setStaleReconnect(true, Math.max(1, this.sessionId - 1));
+        this.remote.setStaleReconnect(true, Math.max(0, this.sessionId - 1));
         this.pushEvent(
           "scenario: stale reconnect — old session packets must be rejected",
         );
@@ -153,6 +182,7 @@ export class GuardianRuntime {
         );
         break;
     }
+    this.bump();
   }
 
   rearm(): { ok: boolean; reason: string } {
@@ -164,8 +194,11 @@ export class GuardianRuntime {
       this.config,
     );
     if (ok) {
-      this.sessionId += 1;
+      if (this.supervisor.lastAcceptedSession !== 0) {
+        this.sessionId += 1;
+      }
       this.sequence = 0;
+      adoptSession(this.supervisor, this.sessionId);
       this.remote.setStaleReconnect(false);
       this.remote.setDropPackets(false);
       this.remote.setDelayMs(this.scenario === "fixed_delay" ? 300 : 0);
@@ -185,28 +218,44 @@ export class GuardianRuntime {
         scenario: this.scenario,
       };
       this.pushEvent(`explicit re-arm accepted (session ${this.sessionId})`);
+      this.bump();
       return { ok: true, reason: "armed" };
     }
     this.pushEvent(
       "re-arm rejected — need fresh data and near-neutral requested duty",
     );
+    this.bump();
     return {
       ok: false,
       reason: "Need fresh contact data and |duty| < 0.05 before re-arm",
     };
   }
 
+  setPolicy(policy: ActuatorPolicy): void {
+    this.policy = policy;
+    this.pushEvent(
+      policy === "local"
+        ? "policy: local contact render while remote samples are slow"
+        : "policy: guardian freshness attenuation",
+    );
+    this.bump();
+  }
+
   disarm(): void {
     this.supervisor.armedLatch = false;
     this.supervisor.lastFault = "MANUAL_DISARM";
     this.pushEvent("manual disarm");
+    this.bump();
   }
 
   snapshot(): RuntimeSnapshot {
     return {
+      bootId: this.bootId,
+      revision: this.revision,
       running: this.running,
       config: { ...this.config },
       scenario: this.scenario,
+      policy: this.policy,
       sample: this.lastSample,
       history: this.history.slice(-240),
       stats: this.computeStats(),
@@ -253,6 +302,10 @@ export class GuardianRuntime {
     return [header, ...rows].join("\n");
   }
 
+  private bump(): void {
+    this.revision += 1;
+  }
+
   private canRearm(): boolean {
     return (
       !this.supervisor.armedLatch &&
@@ -264,9 +317,12 @@ export class GuardianRuntime {
 
   private tick(): void {
     const now = performance.now();
+    const budget = this.hostIntervalMs();
     const lateness = now - this.expectedTickMs;
-    this.expectedTickMs += this.config.periodMs;
-    if (lateness > this.config.periodMs) this.missCount += 1;
+    // Rebase every callback. A timer that runs slower than 4 ms must not
+    // integrate into an ever-climbing miss count. A miss is a real stall.
+    if (lateness > budget * 2) this.missCount += 1;
+    this.expectedTickMs = now + budget;
     this.lateness.push(Math.max(0, lateness));
     if (this.lateness.length > LATE_WINDOW) this.lateness.shift();
 
@@ -295,24 +351,54 @@ export class GuardianRuntime {
       requestedDuty = this.lastRequestedDuty;
     }
 
-    this.lastRequestedDuty = requestedDuty;
-    this.lastHadPacket = packet !== null;
     this.lastInfoAgeMs = packet
       ? Math.max(0, now - packet.echoGeneratedAtMs)
       : this.supervisor.lastPacketAtMs === 0
         ? Number.POSITIVE_INFINITY
         : Math.max(0, now - this.supervisor.lastPacketAtMs);
 
+    let commandSession = packet?.sessionId ?? this.sessionId;
+    let commandSequence = packet?.sequence ?? this.sequence;
+    let echoAtMs = packet?.echoGeneratedAtMs ?? now;
+    let fresh = packet !== null;
+
+    if (
+      this.policy === "local" &&
+      packet &&
+      packet.sessionId === this.sessionId &&
+      this.controllerAlive &&
+      Number.isFinite(this.lastInfoAgeMs) &&
+      this.lastInfoAgeMs > this.config.tFadeMs
+    ) {
+      const modelAuthority = authorityFromAge(
+        this.lastInfoAgeMs,
+        this.config.tFadeMs,
+        this.config.tOffMs,
+      );
+      requestedDuty = clamp(
+        this.localContactDuty(now) * modelAuthority,
+        -1,
+        1,
+      );
+      commandSession = this.sessionId;
+      commandSequence = this.sequence;
+      echoAtMs = now;
+      fresh = modelAuthority > 0;
+    }
+
+    this.lastRequestedDuty = requestedDuty;
+    this.lastHadPacket = packet !== null;
+
     const command = supervise(
       this.supervisor,
       {
         nowMs: now,
-        sessionId: packet?.sessionId ?? this.sessionId,
-        sequence: packet?.sequence ?? this.sequence,
-        generatedAtMs: packet?.echoGeneratedAtMs ?? now,
-        echoGeneratedAtMs: packet?.echoGeneratedAtMs ?? now,
+        sessionId: commandSession,
+        sequence: commandSequence,
+        generatedAtMs: echoAtMs,
+        echoGeneratedAtMs: echoAtMs,
         requestedDuty,
-        hasFreshPacket: packet !== null,
+        hasFreshPacket: fresh,
         controllerAlive: this.controllerAlive,
         forceDisarm: false,
       },
@@ -346,6 +432,29 @@ export class GuardianRuntime {
     this.lastSample = sample;
     this.history.push(sample);
     if (this.history.length > HISTORY_LIMIT) this.history.shift();
+    this.prevAngle = this.paddleAngle;
+    this.prevAngleAtMs = now;
+    this.bump();
+  }
+
+  private localContactDuty(now: number): number {
+    const dtSec =
+      this.prevAngle === null
+        ? this.config.periodMs / 1000
+        : Math.max(0.001, (now - this.prevAngleAtMs) / 1000);
+    const velocity =
+      this.prevAngle === null
+        ? 0
+        : (this.paddleAngle - this.prevAngle) / dtSec;
+    return (
+      springDamperForce(
+        this.paddleAngle,
+        velocity,
+        this.config.wallPosition,
+        this.config.wallStiffness,
+        this.config.wallDamping,
+      ) / 8
+    );
   }
 
   private computeStats(): TimingStats {
@@ -358,12 +467,12 @@ export class GuardianRuntime {
       );
       return sorted[idx]!;
     };
-    const windowMs = Math.max(
-      this.config.periodMs,
-      (this.history.at(-1)?.tMs ?? 0) - (this.history.at(0)?.tMs ?? 0),
-    );
+    const windowMs =
+      (this.history.at(-1)?.tMs ?? 0) - (this.history.at(0)?.tMs ?? 0);
     const commandRateHz =
-      windowMs > 0 ? (this.history.length / windowMs) * 1000 : 0;
+      this.history.length >= 2 && windowMs > 0
+        ? ((this.history.length - 1) / windowMs) * 1000
+        : 0;
 
     let faultToZeroMs: number | null = null;
     if (
@@ -417,7 +526,12 @@ export class GuardianRuntime {
 }
 
 export function getRuntime(): GuardianRuntime {
-  const runtime = GuardianRuntime.get();
-  if (!runtime.snapshot().running) runtime.start();
-  return runtime;
+  const g = globals();
+  if (!g.runtime || g.version !== RUNTIME_VERSION) {
+    g.runtime?.stop();
+    g.runtime = new GuardianRuntime();
+    g.version = RUNTIME_VERSION;
+  }
+  if (!g.runtime.snapshot().running) g.runtime.start();
+  return g.runtime;
 }

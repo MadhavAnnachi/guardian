@@ -9,6 +9,7 @@ type Props = {
 
 export function TelemetryPlot({ history }: Props) {
   const paths = useMemo(() => buildPaths(history), [history]);
+  const ages = useMemo(() => buildAges(history), [history]);
 
   return (
     <div className="rounded-2xl border border-[color:var(--g-line)] bg-[color:var(--g-panel)] p-4">
@@ -56,6 +57,20 @@ export function TelemetryPlot({ history }: Props) {
           strokeWidth="2"
           strokeDasharray="5 4"
         />
+      </svg>
+      <div className="mt-4 mb-2 flex flex-wrap items-end justify-between gap-3">
+        <p className="text-sm text-[color:var(--g-ink)]">
+          Information age against arrival age. A delayed link can still look fresh.
+        </p>
+        <div className="flex gap-3 font-mono text-[11px] text-[color:var(--g-mute)]">
+          <Legend color="#9b2c2c" label="info age" />
+          <Legend color="#5f7268" label="arrival age" />
+        </div>
+      </div>
+      <svg viewBox="0 0 640 110" className="h-[110px] w-full">
+        <rect x="0" y="0" width="640" height="110" fill="#eef3f0" rx="12" />
+        <path d={ages.info} fill="none" stroke="#9b2c2c" strokeWidth="2" />
+        <path d={ages.arrival} fill="none" stroke="#5f7268" strokeWidth="2" />
       </svg>
     </div>
   );
@@ -105,5 +120,31 @@ function buildPaths(history: TelemetrySample[]) {
     angle: line((s) => s.paddleAngle, -0.2, 1.1),
     duty: line((s) => s.appliedDuty, -1, 1),
     authority: line((s) => s.authority, 0, 1),
+  };
+}
+
+function buildAges(history: TelemetrySample[]) {
+  if (history.length < 2) return { info: "", arrival: "" };
+  const slice = history.slice(-240);
+  const t0 = slice[0]!.tMs;
+  const t1 = slice[slice.length - 1]!.tMs;
+  const span = Math.max(1, t1 - t0);
+  const maxAge = Math.max(
+    200,
+    ...slice.map((sample) =>
+      Math.min(800, Math.max(sample.infoAgeMs, sample.arrivalAgeMs)),
+    ),
+  );
+  const line = (pick: (sample: TelemetrySample) => number) =>
+    slice
+      .map((sample, index) => {
+        const x = 12 + ((sample.tMs - t0) / span) * 616;
+        const y = 98 - (Math.min(pick(sample), maxAge) / maxAge) * 80;
+        return `${index === 0 ? "M" : "L"}${x.toFixed(2)} ${y.toFixed(2)}`;
+      })
+      .join(" ");
+  return {
+    info: line((sample) => sample.infoAgeMs),
+    arrival: line((sample) => sample.arrivalAgeMs),
   };
 }

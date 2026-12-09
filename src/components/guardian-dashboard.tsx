@@ -1,12 +1,14 @@
 "use client";
 
-import { useEffect, useRef, useState, useTransition } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
 import { PaddleView } from "@/components/paddle-view";
+import { PolicyCompare } from "@/components/policy-compare";
 import { TelemetryPlot } from "@/components/telemetry-plot";
 import type {
+  ActuatorPolicy,
   FaultScenario,
   RuntimeSnapshot,
 } from "@/lib/protocol";
@@ -40,6 +42,8 @@ const SCENARIOS: { id: FaultScenario; label: string; blurb: string }[] = [
 ];
 
 const EMPTY: RuntimeSnapshot = {
+  bootId: 0,
+  revision: 0,
   running: false,
   config: {
     tFadeMs: 80,
@@ -53,6 +57,7 @@ const EMPTY: RuntimeSnapshot = {
     networkDelayMs: 0,
   },
   scenario: "healthy",
+  policy: "guardian",
   sample: {
     tMs: 0,
     sessionId: 1,
@@ -85,10 +90,24 @@ const EMPTY: RuntimeSnapshot = {
 
 export function GuardianDashboard() {
   const [snap, setSnap] = useState<RuntimeSnapshot>(EMPTY);
-  const [pending, startTransition] = useTransition();
   const [message, setMessage] = useState<string | null>(null);
   const [connected, setConnected] = useState(false);
-  const angleRef = useRef(0);
+  const revision = useRef(0);
+  const bootId = useRef(0);
+  const angleTimer = useRef<number | null>(null);
+  const pendingAngle = useRef<number | null>(null);
+
+  function applySnapshot(next: RuntimeSnapshot) {
+    if (next.bootId !== bootId.current) {
+      bootId.current = next.bootId;
+      revision.current = next.revision;
+      setSnap(next);
+      return;
+    }
+    if (next.revision < revision.current) return;
+    revision.current = next.revision;
+    setSnap(next);
+  }
 
   useEffect(() => {
     const es = new EventSource("/api/telemetry");
@@ -96,8 +115,7 @@ export function GuardianDashboard() {
     es.onerror = () => setConnected(false);
     es.onmessage = (ev) => {
       try {
-        const next = JSON.parse(ev.data) as RuntimeSnapshot;
-        startTransition(() => setSnap(next));
+        applySnapshot(JSON.parse(ev.data) as RuntimeSnapshot);
       } catch {
         /* ignore malformed frames */
       }
@@ -122,7 +140,17 @@ export function GuardianDashboard() {
       return;
     }
     if (data.reason) setMessage(data.reason);
-    if (data.snapshot) setSnap(data.snapshot);
+    if (data.snapshot) applySnapshot(data.snapshot);
+  }
+
+  function queueAngle(angle: number) {
+    pendingAngle.current = angle;
+    if (angleTimer.current != null) return;
+    angleTimer.current = window.setTimeout(() => {
+      angleTimer.current = null;
+      const next = pendingAngle.current;
+      if (next != null) void post({ action: "paddle", angle: next });
+    }, 40);
   }
 
   const sample = snap.sample;
@@ -154,7 +182,6 @@ export function GuardianDashboard() {
             <Badge className={armColor}>{sample.armState}</Badge>
             <Badge variant="outline" className="font-mono">
               {connected ? "telemetry live" : "connecting…"}
-              {pending ? " · sync" : ""}
             </Badge>
             <Badge variant="secondary" className="font-mono">
               session {sample.sessionId}
@@ -171,12 +198,14 @@ export function GuardianDashboard() {
             force={sample.contactForce}
             duty={sample.appliedDuty}
             armState={sample.armState}
-            onAngleChange={(angle) => {
-              angleRef.current = angle;
-              void post({ action: "paddle", angle });
-            }}
+            onAngleChange={queueAngle}
           />
           <TelemetryPlot history={snap.history} />
+          <PolicyCompare
+            tFadeMs={snap.config.tFadeMs}
+            tOffMs={snap.config.tOffMs}
+            wallPosition={snap.config.wallPosition}
+          />
         </section>
 
         <aside className="space-y-6">
@@ -202,6 +231,30 @@ export function GuardianDashboard() {
                   <div className="mt-0.5 text-xs text-[color:var(--g-mute)]">
                     {s.blurb}
                   </div>
+                </button>
+              ))}
+            </div>
+            <p className="mt-4 font-mono text-[11px] tracking-[0.18em] text-[color:var(--g-mute)] uppercase">
+              Force policy
+            </p>
+            <div className="mt-2 grid grid-cols-2 gap-2">
+              {(
+                [
+                  ["guardian", "Guardian"],
+                  ["local", "Local render"],
+                ] as [ActuatorPolicy, string][]
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => void post({ action: "policy", policy: id })}
+                  className={`rounded-xl border px-3 py-2 text-sm ${
+                    snap.policy === id
+                      ? "border-emerald-700/40 bg-emerald-700/10"
+                      : "border-[color:var(--g-line)] hover:bg-black/3"
+                  }`}
+                >
+                  {label}
                 </button>
               ))}
             </div>

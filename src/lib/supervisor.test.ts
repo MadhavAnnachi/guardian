@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { DEFAULT_CONFIG } from "@/lib/protocol";
 import {
+  adoptSession,
   createSupervisorState,
   supervise,
   tryRearm,
@@ -80,5 +81,50 @@ describe("supervise", () => {
     assert.equal(tryRearm(state, 0.01, false, 10, DEFAULT_CONFIG), false);
     assert.equal(tryRearm(state, 0.01, true, 10, DEFAULT_CONFIG), true);
     assert.equal(state.armedLatch, true);
+  });
+
+  it("accepts the new session after re-arm and rejects the old one", () => {
+    const state = createSupervisorState();
+    state.lastAcceptedSession = 1;
+    state.lastAcceptedSequence = 40;
+    assert.equal(tryRearm(state, 0, true, 5, DEFAULT_CONFIG), true);
+    adoptSession(state, 2);
+
+    const fresh = supervise(
+      state,
+      {
+        nowMs: 5000,
+        sessionId: 2,
+        sequence: 1,
+        generatedAtMs: 4995,
+        echoGeneratedAtMs: 4995,
+        requestedDuty: 0.2,
+        hasFreshPacket: true,
+        controllerAlive: true,
+        forceDisarm: false,
+      },
+      DEFAULT_CONFIG,
+    );
+    assert.equal(fresh.fault, "NONE");
+    assert.equal(fresh.armState, "ARMED");
+    assert.ok(fresh.duty < 0 || fresh.duty > 0);
+
+    const stale = supervise(
+      state,
+      {
+        nowMs: 5020,
+        sessionId: 1,
+        sequence: 2,
+        generatedAtMs: 5010,
+        echoGeneratedAtMs: 5010,
+        requestedDuty: 0.2,
+        hasFreshPacket: true,
+        controllerAlive: true,
+        forceDisarm: false,
+      },
+      DEFAULT_CONFIG,
+    );
+    assert.equal(stale.fault, "BAD_SESSION");
+    assert.equal(state.armedLatch, false);
   });
 });

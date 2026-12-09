@@ -1,5 +1,5 @@
 import { allowMutation } from "@/lib/csrf";
-import type { FaultScenario, GuardianConfig } from "@/lib/protocol";
+import type { ActuatorPolicy, FaultScenario, GuardianConfig } from "@/lib/protocol";
 import { getRuntime } from "@/lib/runtime";
 
 type ControlBody = {
@@ -7,6 +7,7 @@ type ControlBody = {
   angle?: number;
   wallPosition?: number;
   scenario?: FaultScenario;
+  policy?: ActuatorPolicy;
   config?: Partial<GuardianConfig>;
 };
 
@@ -49,6 +50,12 @@ export async function POST(request: Request) {
         return Response.json({ error: "scenario required" }, { status: 400 });
       }
       runtime.setScenario(body.scenario);
+      break;
+    case "policy":
+      if (body.policy !== "guardian" && body.policy !== "local") {
+        return Response.json({ error: "policy required" }, { status: 400 });
+      }
+      runtime.setPolicy(body.policy);
       break;
     case "rearm": {
       const result = runtime.rearm();

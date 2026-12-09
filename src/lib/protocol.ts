@@ -20,6 +20,9 @@ export type FaultScenario =
   | "stale_reconnect"
   | "controller_death";
 
+/** Live force source. Held-last stays in the offline comparison only. */
+export type ActuatorPolicy = "guardian" | "local";
+
 export interface GuardianConfig {
   /** Fade starts after this information age (ms). */
   tFadeMs: number;
@@ -106,9 +109,14 @@ export interface TelemetrySample {
 }
 
 export interface RuntimeSnapshot {
+  /** Changes when the host runtime process is replaced. Clients reset their revision cursor. */
+  bootId: number;
+  /** Monotonic within a boot; clients ignore snapshots older than the last one applied. */
+  revision: number;
   running: boolean;
   config: GuardianConfig;
   scenario: FaultScenario;
+  policy: ActuatorPolicy;
   sample: TelemetrySample;
   history: TelemetrySample[];
   stats: TimingStats;

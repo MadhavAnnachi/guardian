@@ -158,6 +158,11 @@ int main(int argc, char **argv) {
           cmd->has_fresh_packet,
           info_age_s < 0.0 ? 0.0 : info_age_s,
           &cfg);
+      if (ok) {
+        /* New session is authorized. Leave the previous session rejected. */
+        st.last_accepted_session = cmd->hdr.session_id;
+        st.last_accepted_sequence = 0;
+      }
       last_session = cmd->hdr.session_id;
       last_sequence = cmd->hdr.sequence;
       last_requested_duty = cmd->requested_duty;

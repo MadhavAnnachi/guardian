@@ -165,3 +165,9 @@ export function tryRearm(
   state.zeroedAtMs = null;
   return true;
 }
+
+/** Bind the supervisor to the session that just re-armed. */
+export function adoptSession(state: SupervisorState, sessionId: number): void {
+  state.lastAcceptedSession = sessionId;
+  state.lastAcceptedSequence = 0;
+}
