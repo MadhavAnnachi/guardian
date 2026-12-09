@@ -28,7 +28,8 @@ Fields: `session_id`, `sequence`, `generated_at_ns`, `echo_generated_at_ns`, `re
 ## UDP laptop link (`include/guardian_udp.h`, `src/lib/pi-link.ts`)
 
 `guardian_rt --lab <laptop-ip>[:47470]` talks to the lab's spring-damper
-simulator. One UDP port (47470). The lab binds it only when "Use Raspberry Pi"
+simulator (`scripts/run_pi.sh` also takes `--host`, `--cable` = 10.47.0.1 for the
+direct Ethernet cable, or `GUARDIAN_HOST`). One UDP port (47470). The lab binds it only when "Use Raspberry Pi"
 is on; the dashboard itself stays on 127.0.0.1:4747. Packed little-endian.
 
 | Datagram | Direction | Bytes | Fields |

@@ -4,8 +4,17 @@
 #   scripts/run_pi.sh                                  # local wall demo, 8 s
 #   scripts/run_pi.sh --lab 192.168.1.25:47470         # laptop simulator over UDP
 #   scripts/run_pi.sh --lab 192.168.1.25:47470 --seconds 60
+#   scripts/run_pi.sh --cable --seconds 60             # direct Ethernet, laptop 10.47.0.1
+#   scripts/run_pi.sh --host 192.168.1.25 --seconds 60 # same as --lab 192.168.1.25:47470
+#   GUARDIAN_HOST=10.47.0.1 scripts/run_pi.sh          # laptop address from the environment
 #
-# Arguments go to guardian_rt. The supervisor runs at a higher priority than
+# Laptop address (where the lab listens), first match wins:
+#   --lab IP[:PORT]       passed straight to guardian_rt
+#   --cable               the direct Ethernet cable address, 10.47.0.1
+#   --host IP[:PORT]      any laptop address
+#   GUARDIAN_HOST         same as --host; the value "cable" means 10.47.0.1
+# With none of them the controller runs the local wall demo. The port defaults
+# to GUARDIAN_PORT (47470). The other arguments go to guardian_rt. The supervisor runs at a higher priority than
 # the controller, logs only arm/fault changes plus a 1 Hz summary, and is
 # stopped when guardian_rt exits or the script is interrupted.
 #
@@ -19,6 +28,7 @@
 # Environment overrides:
 #   SUP_PRIO (20)  RT_PRIO (15)  SUP_ARGS ("")  e.g. SUP_ARGS="--verbose"
 #   GUARDIAN_BIN (bin/pi)  GUARDIAN_LOGS (../logs)  USE_SUDO (auto|never)
+#   GUARDIAN_HOST ("")  GUARDIAN_PORT (47470)
 
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 BIN=${GUARDIAN_BIN:-$HERE/bin/pi}
@@ -26,6 +36,48 @@ LOGS=${GUARDIAN_LOGS:-$HERE/../logs}
 SUP_PRIO=${SUP_PRIO:-20}
 RT_PRIO=${RT_PRIO:-15}
 USE_SUDO=${USE_SUDO:-auto}
+CABLE_HOST=10.47.0.1
+LAB_HOST=${GUARDIAN_HOST:-}
+LAB_PORT=${GUARDIAN_PORT:-47470}
+HAVE_LAB=0
+
+# Pull --cable / --host out of the arguments; everything else is kept in order.
+n=$#
+while [ "$n" -gt 0 ]; do
+  a=$1
+  shift
+  n=$((n - 1))
+  case "$a" in
+    --cable) LAB_HOST=$CABLE_HOST ;;
+    --host)
+      if [ "$n" -eq 0 ]; then
+        echo "run_pi: --host expects IP[:PORT]" >&2
+        exit 2
+      fi
+      LAB_HOST=$1
+      shift
+      n=$((n - 1))
+      ;;
+    --lab)
+      HAVE_LAB=1
+      set -- "$@" "$a"
+      ;;
+    *) set -- "$@" "$a" ;;
+  esac
+done
+[ "$LAB_HOST" = cable ] && LAB_HOST=$CABLE_HOST
+if [ -n "$LAB_HOST" ]; then
+  if [ "$HAVE_LAB" = 1 ]; then
+    echo "run_pi: --lab given, ignoring laptop host $LAB_HOST" >&2
+  else
+    case "$LAB_HOST" in
+      *:*) ;;
+      *) LAB_HOST=$LAB_HOST:$LAB_PORT ;;
+    esac
+    set -- --lab "$LAB_HOST" "$@"
+    echo "run_pi: laptop simulator at $LAB_HOST" >&2
+  fi
+fi
 
 if [ "$SUP_PRIO" -le "$RT_PRIO" ]; then
   echo "run_pi: SUP_PRIO ($SUP_PRIO) must be above RT_PRIO ($RT_PRIO)" >&2

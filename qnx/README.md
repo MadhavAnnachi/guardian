@@ -68,8 +68,31 @@ supervisor stderr to a file on /data):
    (the dashboard stays on 127.0.0.1:4747). Windows needs an inbound rule for
    UDP 47470 scoped to the Pi's address.
 2. Pi: `scripts/run_pi.sh --lab <laptop-ip>:47470` (add `--seconds N` to stop on its own).
+   The laptop address can also come from `--host IP[:PORT]`, `--cable` (10.47.0.1)
+   or the `GUARDIAN_HOST` environment variable (a value of `cable` means 10.47.0.1);
+   `GUARDIAN_PORT` changes the default port.
 3. Click **Explicit re-arm**. Fault presets (dropout, 300 ms delay) act on the
    responses, so the real supervisor fades and disarms. Wire format: `PROTOCOL.md`.
+### Direct Ethernet cable (no shared Wi-Fi, e.g. campus eduroam)
+
+Enterprise Wi-Fi isolates clients, so the Pi and the laptop talk over a cable
+between the Pi's Ethernet port and the laptop's Ethernet adapter. Fixed
+addresses: laptop `10.47.0.1`, Pi `10.47.0.2` (/24, no gateway, so nothing about
+internet routing changes). Home Wi-Fi/DHCP keeps working because both
+addresses are additive.
+
+- Pi (once): `scripts/setup_cable_link.sh` adds `10.47.0.2` as an alias on
+  `genet0` and persists it in `/data/var/etc/settings/network` (the file the
+  boot script `start_net.sh` sources before dhcpcd; `/etc` is in RAM and does
+  not persist). `--remove` undoes it.
+- Laptop (once, elevated): `scripts/windows_cable_link.ps1` sets the Ethernet
+  adapter's DHCP *Alternate configuration* to `10.47.0.1/24` (used only when no
+  DHCP server answers, i.e. on the Pi cable) and widens the Windows firewall
+  rules to accept the Pi at `10.47.0.2` as well as its Wi-Fi address.
+- Run: `scripts/run_pi.sh --cable --seconds 60` (same as `--lab 10.47.0.1:47470`).
+- Windows uses the alternate address after the DHCP timeout (about a minute
+  after the cable comes up); `ipconfig` shows `10.47.0.1` on the adapter.
+
 ### Bring-up order
 
 1. `make test` on laptop (policy parity with host simulator)
