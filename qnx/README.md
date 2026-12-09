@@ -38,6 +38,30 @@ on -p 15 ./guardian_rt --demo wall
 
 Priorities are illustrative — supervisor must outrank RT. Measure with `pidin` / tracelogger later.
 
+### Native build + run recipe on the Pi (QNX 8.0 image, no SDP)
+
+The Pi image ships `gcc` (QNX clang) but no `q++`. Build and run on the target:
+
+```sh
+cd qnx
+make pi                       # bin/pi/guardian_supervisor, guardian_rt, test_policy
+./bin/pi/test_policy
+scripts/run_pi.sh             # supervisor on -p 20, rt on -p 15, local wall demo
+```
+
+`guardian_supervisor` logs one line per arm/fault change plus a 1 Hz summary
+(`--summary-hz N`, 0 = off). `--verbose` restores a line per command; keep it
+off for timing runs, since a write() per tick at 250 Hz caused multi-ms stalls.
+
+Measured on the Pi 4 (QNX 8.0, 250 Hz, 20 s, supervisor prio 20 / probe prio 15,
+supervisor stderr to a file on /data):
+
+| Case | Achieved | Period sd | Period max | MsgSend RTT p50 / p99.9 / max | Misses |
+| --- | --- | --- | --- | --- | --- |
+| State-change logging, idle | 249.99 Hz | 11.2 µs | 4787 µs | 9.6 / 16.6 / 1316 µs | 0 |
+| State-change logging, 4 busy loops | 249.99 Hz | 8.1 µs | 4425 µs | 10.1 / 91.1 / 1197 µs | 0 |
+| `--verbose` (line per command), idle, 10 s | 249.99 Hz | 33.8 µs | 5003 µs | 10.0 / 2206 / 5002 µs | 1 send timeout |
+
 ### Bring-up order
 
 1. `make test` on laptop (policy parity with host simulator)
