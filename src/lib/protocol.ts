@@ -122,6 +122,32 @@ export interface RuntimeSnapshot {
   stats: TimingStats;
   events: string[];
   canRearm: boolean;
+  piLink: PiLinkStatus;
+}
+
+/** UDP link to guardian_rt on the Raspberry Pi (qnx/include/guardian_udp.h). */
+export interface PiLinkStatus {
+  /** Lab is listening on UDP and the host mock loop is paused. */
+  enabled: boolean;
+  port: number;
+  /** Requests arrived within the last 500 ms. */
+  active: boolean;
+  peer: string | null;
+  sessionId: number;
+  packets: number;
+  responses: number;
+  rateHz: number;
+  lastAgeMs: number | null;
+  rearmToken: number;
+  disarmToken: number;
+  /** Pi arm-state entries into FADING / DISARMED since the link was enabled. */
+  fades: number;
+  disarms: number;
+  /** Requests whose info age exceeded T_fade, and the worst info age seen. */
+  staleRequests: number;
+  maxInfoAgeMs: number;
+  supervisorDown: boolean;
+  error: string | null;
 }
 
 export interface TimingStats {

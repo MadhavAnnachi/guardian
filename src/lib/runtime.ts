@@ -1,10 +1,22 @@
 import { clamp, springDamperForce } from "@/lib/physics";
 import {
+  PI_FLAG_ANGLE_FROM_LAB,
+  PI_FLAG_SUPERVISOR_DOWN,
+  PI_LINK_PORT,
+  PiLinkSocket,
+  msToNs,
+  nsToMs,
+  type PiPeer,
+  type PiRequest,
+} from "@/lib/pi-link";
+import {
   DEFAULT_CONFIG,
   authorityFromAge,
   type ActuatorPolicy,
+  type ArmState,
   type FaultScenario,
   type GuardianConfig,
+  type PiLinkStatus,
   type RuntimeSnapshot,
   type TelemetrySample,
   type TimingStats,
@@ -21,6 +33,53 @@ import {
 const HISTORY_LIMIT = 900;
 const EVENT_LIMIT = 40;
 const LATE_WINDOW = 400;
+/** Pi requests arrive at 250 Hz; keep one history sample per ~frame. */
+const PI_HISTORY_EVERY_MS = 16;
+const PI_SILENT_MS = 500;
+
+type PiState = {
+  peer: PiPeer | null;
+  sessionId: number;
+  packets: number;
+  responses: number;
+  lastAtMs: number;
+  arrivals: number[];
+  lastHistoryAtMs: number;
+  rearmToken: number;
+  disarmToken: number;
+  lastArm: ArmState | null;
+  fades: number;
+  disarms: number;
+  staleRequests: number;
+  maxInfoAgeMs: number;
+  lastForce: number;
+  supervisorDown: boolean;
+  silent: boolean;
+  error: string | null;
+};
+
+function emptyPiState(rearmToken = 0, disarmToken = 0): PiState {
+  return {
+    peer: null,
+    sessionId: 0,
+    packets: 0,
+    responses: 0,
+    lastAtMs: 0,
+    arrivals: [],
+    lastHistoryAtMs: 0,
+    rearmToken,
+    disarmToken,
+    lastArm: null,
+    fades: 0,
+    disarms: 0,
+    staleRequests: 0,
+    maxInfoAgeMs: 0,
+    lastForce: 0,
+    supervisorDown: false,
+    silent: false,
+    error: null,
+  };
+}
 
 type GlobalGuardian = {
   runtime?: GuardianRuntime;
@@ -28,7 +87,7 @@ type GlobalGuardian = {
   nextBootId?: number;
 };
 
-const RUNTIME_VERSION = 7;
+const RUNTIME_VERSION = 8;
 /** Node on Windows will not honor a 4 ms timer. The QNX target stays 250 Hz. */
 const HOST_TIMER_FLOOR_MS = 16;
 
@@ -63,6 +122,9 @@ export class GuardianRuntime {
   private lastHadPacket = false;
   private expectedTickMs = 0;
   private faultInjectedAtMs: number | null = null;
+  /** Non-null while the Raspberry Pi drives the loop over UDP. */
+  private piLink: PiLinkSocket | null = null;
+  private pi: PiState = emptyPiState();
 
   constructor() {
     const g = globals();
@@ -105,6 +167,7 @@ export class GuardianRuntime {
   }
 
   reset(): void {
+    this.disablePiLink();
     this.stop();
     this.config = { ...DEFAULT_CONFIG };
     this.remote = new RemoteSimulator(this.config);
@@ -186,6 +249,7 @@ export class GuardianRuntime {
   }
 
   rearm(): { ok: boolean; reason: string } {
+    if (this.piLink) return this.rearmPi();
     const ok = tryRearm(
       this.supervisor,
       this.lastRequestedDuty,
@@ -242,13 +306,208 @@ export class GuardianRuntime {
   }
 
   disarm(): void {
+    if (this.piLink) {
+      // The Pi supervisor owns the latch; ask guardian_rt to send DISARM.
+      this.pi.disarmToken += 1;
+      this.pushEvent(`manual disarm → Pi (token ${this.pi.disarmToken})`);
+      this.bump();
+      return;
+    }
     this.supervisor.armedLatch = false;
     this.supervisor.lastFault = "MANUAL_DISARM";
     this.pushEvent("manual disarm");
     this.bump();
   }
 
+  /** Listen for guardian_rt on UDP and pause the host mock loop. */
+  async enablePiLink(): Promise<{ ok: boolean; reason: string }> {
+    if (this.piLink) {
+      return { ok: true, reason: `Pi link already on UDP ${PI_LINK_PORT}` };
+    }
+    const link = new PiLinkSocket((req, peer) => this.handlePiRequest(req, peer));
+    try {
+      await link.open(PI_LINK_PORT);
+    } catch (err) {
+      const reason = `Pi link failed to bind UDP ${PI_LINK_PORT}: ${
+        (err as Error).message
+      }`;
+      this.pi.error = reason;
+      this.pushEvent(reason);
+      this.bump();
+      return { ok: false, reason };
+    }
+    this.piLink = link;
+    // Tokens persist so a running guardian_rt never sees them go backwards.
+    this.pi = emptyPiState(this.pi.rearmToken, this.pi.disarmToken);
+    this.remote.reset();
+    this.history = [];
+    this.pushEvent(
+      `Pi link listening on UDP ${PI_LINK_PORT} — host mock paused`,
+    );
+    this.bump();
+    return { ok: true, reason: `listening on UDP ${PI_LINK_PORT}` };
+  }
+
+  disablePiLink(): void {
+    if (!this.piLink) return;
+    this.piLink.close();
+    this.piLink = null;
+    this.history = [];
+    this.remote.reset();
+    this.pushEvent("Pi link closed — host mock resumed");
+    this.bump();
+  }
+
+  private handlePiRequest(req: PiRequest, peer: PiPeer): void {
+    const now = performance.now();
+    const pi = this.pi;
+    if (req.sessionId !== pi.sessionId) {
+      pi.sessionId = req.sessionId;
+      pi.lastArm = null;
+      this.pushEvent(
+        `Pi controller session ${req.sessionId} from ${peer.address} — re-arm to enable`,
+      );
+    }
+    if (pi.silent) {
+      pi.silent = false;
+      this.pushEvent("Pi link resumed");
+    }
+    const arrivalAgeMs = pi.lastAtMs === 0 ? 0 : now - pi.lastAtMs;
+    pi.peer = peer;
+    pi.packets += 1;
+    pi.lastAtMs = now;
+    pi.arrivals.push(now);
+    if (pi.arrivals.length > 250) pi.arrivals.shift();
+    pi.supervisorDown = (req.flags & PI_FLAG_SUPERVISOR_DOWN) !== 0;
+
+    // No encoder until the Pico lands: the dashboard paddle is the position.
+    const angle =
+      req.flags & PI_FLAG_ANGLE_FROM_LAB ? this.paddleAngle : req.paddleAngle;
+    this.remote.ingest(
+      {
+        sessionId: req.sessionId,
+        sequence: req.sequence,
+        generatedAtMs: nsToMs(req.generatedAtNs),
+        paddleAngle: angle,
+      },
+      now,
+    );
+    const packet = this.remote.poll(now);
+    if (packet && this.piLink) {
+      pi.lastForce = packet.contactForce;
+      pi.responses += 1;
+      this.piLink.send(
+        {
+          sessionId: packet.sessionId,
+          sequence: packet.sequence,
+          rearmToken: pi.rearmToken,
+          disarmToken: pi.disarmToken,
+          echoGeneratedAtNs: msToNs(packet.echoGeneratedAtMs),
+          contactForce: packet.contactForce,
+          paddleAngle: packet.paddleAngle,
+          wallPosition: packet.wallPosition,
+        },
+        peer,
+      );
+    }
+
+    const hasInfo = req.infoAgeMs >= 0;
+    if (hasInfo) {
+      if (req.infoAgeMs > this.config.tFadeMs) pi.staleRequests += 1;
+      pi.maxInfoAgeMs = Math.max(pi.maxInfoAgeMs, req.infoAgeMs);
+    }
+    const armChanged = pi.lastArm !== null && req.armState !== pi.lastArm;
+    if (armChanged) {
+      if (req.armState === "FADING") pi.fades += 1;
+      if (req.armState === "DISARMED") pi.disarms += 1;
+      this.pushEvent(
+        `Pi ${pi.lastArm} → ${req.armState} (${req.fault}, info age ${
+          hasInfo ? req.infoAgeMs.toFixed(0) : "∞"
+        } ms)`,
+      );
+    }
+    pi.lastArm = req.armState;
+
+    this.lastRequestedDuty = req.requestedDuty;
+    this.lastHadPacket = hasInfo;
+    this.lastInfoAgeMs = hasInfo ? req.infoAgeMs : Number.POSITIVE_INFINITY;
+
+    const sample: TelemetrySample = {
+      tMs: now - this.startMs,
+      sessionId: req.sessionId,
+      sequence: req.sequence,
+      paddleAngle: angle,
+      contactForce: pi.lastForce,
+      requestedDuty: req.requestedDuty,
+      appliedDuty: req.appliedDuty,
+      authority: req.authority,
+      armState: req.armState,
+      fault: req.fault,
+      arrivalAgeMs,
+      infoAgeMs: hasInfo ? req.infoAgeMs : 1e6,
+      loopLatenessMs: 0,
+      scenario: this.scenario,
+    };
+    this.lastSample = sample;
+    if (armChanged || now - pi.lastHistoryAtMs >= PI_HISTORY_EVERY_MS) {
+      pi.lastHistoryAtMs = now;
+      this.history.push(sample);
+      if (this.history.length > HISTORY_LIMIT) this.history.shift();
+    }
+    this.bump();
+  }
+
+  private rearmPi(): { ok: boolean; reason: string } {
+    if (!this.canRearm()) {
+      this.pushEvent(
+        "Pi re-arm rejected — need a live link, fresh data and near-neutral duty",
+      );
+      this.bump();
+      return {
+        ok: false,
+        reason: "Pi needs a live link, fresh contact data and |duty| < 0.05",
+      };
+    }
+    this.pi.rearmToken += 1;
+    this.pushEvent(
+      `re-arm requested → Pi session ${this.pi.sessionId} (token ${this.pi.rearmToken})`,
+    );
+    this.bump();
+    return { ok: true, reason: "re-arm sent to Pi supervisor" };
+  }
+
+  private piStatus(now = performance.now()): PiLinkStatus {
+    const pi = this.pi;
+    const span =
+      pi.arrivals.length >= 2 ? pi.arrivals.at(-1)! - pi.arrivals[0]! : 0;
+    const lastAgeMs = pi.lastAtMs === 0 ? null : Math.max(0, now - pi.lastAtMs);
+    const active = lastAgeMs !== null && lastAgeMs < PI_SILENT_MS;
+    return {
+      enabled: this.piLink !== null,
+      port: PI_LINK_PORT,
+      active,
+      peer: pi.peer ? `${pi.peer.address}:${pi.peer.port}` : null,
+      sessionId: pi.sessionId,
+      packets: pi.packets,
+      responses: pi.responses,
+      rateHz:
+        active && span > 0 ? ((pi.arrivals.length - 1) / span) * 1000 : 0,
+      lastAgeMs,
+      rearmToken: pi.rearmToken,
+      disarmToken: pi.disarmToken,
+      fades: pi.fades,
+      disarms: pi.disarms,
+      staleRequests: pi.staleRequests,
+      maxInfoAgeMs: pi.maxInfoAgeMs,
+      supervisorDown: pi.supervisorDown,
+      error: pi.error,
+    };
+  }
+
   snapshot(): RuntimeSnapshot {
+    const piLink = this.piStatus();
+    const stats = this.computeStats();
+    if (piLink.enabled) stats.commandRateHz = piLink.rateHz;
     return {
       bootId: this.bootId,
       revision: this.revision,
@@ -258,9 +517,10 @@ export class GuardianRuntime {
       policy: this.policy,
       sample: this.lastSample,
       history: this.history.slice(-240),
-      stats: this.computeStats(),
+      stats,
       events: [...this.events],
       canRearm: this.canRearm(),
+      piLink,
     };
   }
 
@@ -307,6 +567,15 @@ export class GuardianRuntime {
   }
 
   private canRearm(): boolean {
+    if (this.piLink) {
+      return (
+        this.piStatus().active &&
+        this.lastSample.armState === "DISARMED" &&
+        this.lastHadPacket &&
+        this.lastInfoAgeMs <= this.config.tFadeMs &&
+        Math.abs(this.lastRequestedDuty) < 0.05
+      );
+    }
     return (
       !this.supervisor.armedLatch &&
       this.lastHadPacket &&
@@ -325,6 +594,20 @@ export class GuardianRuntime {
     this.expectedTickMs = now + budget;
     this.lateness.push(Math.max(0, lateness));
     if (this.lateness.length > LATE_WINDOW) this.lateness.shift();
+
+    if (this.piLink) {
+      // guardian_rt on the Pi is the loop now; just notice when it goes quiet.
+      if (
+        !this.pi.silent &&
+        this.pi.lastAtMs !== 0 &&
+        now - this.pi.lastAtMs > PI_SILENT_MS
+      ) {
+        this.pi.silent = true;
+        this.pushEvent(`Pi link silent > ${PI_SILENT_MS} ms`);
+        this.bump();
+      }
+      return;
+    }
 
     let packet = null as ReturnType<RemoteSimulator["poll"]>;
     let requestedDuty = 0;
@@ -529,6 +812,8 @@ export function getRuntime(): GuardianRuntime {
   const g = globals();
   if (!g.runtime || g.version !== RUNTIME_VERSION) {
     g.runtime?.stop();
+    // Older runtimes have no Pi link; newer ones must release the UDP port.
+    (g.runtime as Partial<GuardianRuntime> | undefined)?.disablePiLink?.();
     g.runtime = new GuardianRuntime();
     g.version = RUNTIME_VERSION;
   }

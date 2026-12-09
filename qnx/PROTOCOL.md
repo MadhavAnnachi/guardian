@@ -25,6 +25,30 @@ Packed little-endian structs, `version = 1`.
 
 Fields: `session_id`, `sequence`, `generated_at_ns`, `echo_generated_at_ns`, `requested_duty` / `applied_duty`, `arm_state`, `fault`.
 
+## UDP laptop link (`include/guardian_udp.h`, `src/lib/pi-link.ts`)
+
+`guardian_rt --lab <laptop-ip>[:47470]` talks to the lab's spring-damper
+simulator. One UDP port (47470). The lab binds it only when "Use Raspberry Pi"
+is on; the dashboard itself stays on 127.0.0.1:4747. Packed little-endian.
+
+| Datagram | Direction | Bytes | Fields |
+| --- | --- | --- | --- |
+| `GUQ1` request | rt → lab, every tick | 52 | magic, session, seq, flags, `generated_at_ns` (i64), requested, applied, authority, arm_state, fault, info_age_ms, paddle_angle |
+| `GUR1` response | lab → rt | 40 | magic, session, seq (echo), rearm_token, disarm_token, `echo_generated_at_ns` (i64), contact_force, paddle_angle, wall_position |
+
+Flags: `0x1` angle comes from the lab (no encoder until the Pico lands), `0x2`
+the last MsgSend to the supervisor failed.
+
+- The lab echoes `generated_at_ns` untouched, so information age is
+  `now - echo` on the Pi's own clock. rt always forwards the newest echo, so
+  when responses stop the supervisor sees real age growth → fade → disarm.
+- Scripted faults (dropout, 300 ms delay, stale session) are applied by the
+  lab simulator to the responses, so they reach the real Pi supervisor.
+- Re-arm / disarm from the dashboard bump a token in every response; rt turns a
+  token change into a `REARM` (with real age and duty) or `DISARM` IPC message.
+  rt adopts the tokens it first sees, so connecting is never a re-arm, and a
+  restarted rt gets a new session that stays disarmed until re-armed.
+
 ## ASCII serial (Pico) — keep 1:1 semantics
 
 Host/QNX → Pico:

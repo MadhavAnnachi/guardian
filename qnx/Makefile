@@ -20,6 +20,7 @@ LDFLAGS ?= -lm -lpthread
 SRC_COMMON = src/guardian_policy.c src/guardian_time.c
 SRC_HOST_IPC = src/guardian_ipc_host.c
 SRC_QNX_IPC = src/guardian_ipc_qnx.c
+SRC_RT = src/guardian_rt_main.c src/guardian_udp.c
 
 .PHONY: all host qnx pi test demo demo-dropout demo-death clean
 
@@ -33,8 +34,8 @@ bin:
 bin/guardian_supervisor: $(SRC_COMMON) $(SRC_HOST_IPC) src/guardian_supervisor_main.c | bin
 	$(CC) $(CFLAGS) -o $@ $(SRC_COMMON) $(SRC_HOST_IPC) src/guardian_supervisor_main.c $(LDFLAGS)
 
-bin/guardian_rt: $(SRC_COMMON) $(SRC_HOST_IPC) src/guardian_rt_main.c | bin
-	$(CC) $(CFLAGS) -o $@ $(SRC_COMMON) $(SRC_HOST_IPC) src/guardian_rt_main.c $(LDFLAGS)
+bin/guardian_rt: $(SRC_COMMON) $(SRC_HOST_IPC) $(SRC_RT) | bin
+	$(CC) $(CFLAGS) -o $@ $(SRC_COMMON) $(SRC_HOST_IPC) $(SRC_RT) $(LDFLAGS)
 
 bin/test_policy: src/guardian_policy.c tests/test_policy.c | bin
 	$(CC) $(CFLAGS) -o $@ src/guardian_policy.c tests/test_policy.c $(LDFLAGS)
@@ -65,7 +66,7 @@ demo-death: host
 # Native build on the QNX 8.0 Pi itself (its gcc is QNX clang; no qcc/q++).
 #   make pi
 PI_CC ?= gcc
-PI_LDFLAGS ?= -lm
+PI_LDFLAGS ?= -lm -lsocket
 
 pi: bin/pi/guardian_supervisor bin/pi/guardian_rt bin/pi/test_policy
 
@@ -75,8 +76,8 @@ bin/pi:
 bin/pi/guardian_supervisor: $(SRC_COMMON) $(SRC_QNX_IPC) src/guardian_supervisor_main.c | bin/pi
 	$(PI_CC) $(CFLAGS) -o $@ $(SRC_COMMON) $(SRC_QNX_IPC) src/guardian_supervisor_main.c $(PI_LDFLAGS)
 
-bin/pi/guardian_rt: $(SRC_COMMON) $(SRC_QNX_IPC) src/guardian_rt_main.c | bin/pi
-	$(PI_CC) $(CFLAGS) -o $@ $(SRC_COMMON) $(SRC_QNX_IPC) src/guardian_rt_main.c $(PI_LDFLAGS)
+bin/pi/guardian_rt: $(SRC_COMMON) $(SRC_QNX_IPC) $(SRC_RT) | bin/pi
+	$(PI_CC) $(CFLAGS) -o $@ $(SRC_COMMON) $(SRC_QNX_IPC) $(SRC_RT) $(PI_LDFLAGS)
 
 bin/pi/test_policy: src/guardian_policy.c tests/test_policy.c | bin/pi
 	$(PI_CC) $(CFLAGS) -o $@ src/guardian_policy.c tests/test_policy.c $(PI_LDFLAGS)
@@ -94,8 +95,8 @@ bin/qnx:
 bin/qnx/guardian_supervisor: $(SRC_COMMON) $(SRC_QNX_IPC) src/guardian_supervisor_main.c | bin/qnx
 	$(QCC) $(QNX_CFLAGS) -o $@ $(SRC_COMMON) $(SRC_QNX_IPC) src/guardian_supervisor_main.c
 
-bin/qnx/guardian_rt: $(SRC_COMMON) $(SRC_QNX_IPC) src/guardian_rt_main.c | bin/qnx
-	$(QCC) $(QNX_CFLAGS) -o $@ $(SRC_COMMON) $(SRC_QNX_IPC) src/guardian_rt_main.c
+bin/qnx/guardian_rt: $(SRC_COMMON) $(SRC_QNX_IPC) $(SRC_RT) | bin/qnx
+	$(QCC) $(QNX_CFLAGS) -o $@ $(SRC_COMMON) $(SRC_QNX_IPC) $(SRC_RT) -lsocket
 
 clean:
 	rm -rf bin /tmp/guardian_supervisor.sock /tmp/guardian_supervisor.pid /tmp/guardian_supervisor.log

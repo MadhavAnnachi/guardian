@@ -9,6 +9,7 @@ type ControlBody = {
   scenario?: FaultScenario;
   policy?: ActuatorPolicy;
   config?: Partial<GuardianConfig>;
+  enabled?: boolean;
 };
 
 export async function POST(request: Request) {
@@ -73,6 +74,20 @@ export async function POST(request: Request) {
       }
       runtime.updateThresholds(body.config);
       break;
+    case "pilink": {
+      if (typeof body.enabled !== "boolean") {
+        return Response.json({ error: "enabled required" }, { status: 400 });
+      }
+      if (!body.enabled) {
+        runtime.disablePiLink();
+        break;
+      }
+      const result = await runtime.enablePiLink();
+      return Response.json(
+        { ok: result.ok, reason: result.reason, snapshot: runtime.snapshot() },
+        { status: result.ok ? 200 : 500 },
+      );
+    }
     case "start":
       runtime.start();
       break;

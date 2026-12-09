@@ -8,7 +8,7 @@ Policy + message contract compile on Linux today so you can validate before/duri
 | Binary | Role |
 | --- | --- |
 | `guardian_supervisor` | Sole authorized actuator path. `ChannelCreate` / `MsgReceive` / `MsgReply` (QNX) |
-| `guardian_rt` | 250 Hz controller. `MsgSend` with send/reply timeout. Local wall stub until UDP/Pico land |
+| `guardian_rt` | 250 Hz controller. `MsgSend` with send/reply timeout. Local wall stub (`--demo`) or laptop simulator over UDP (`--lab`) |
 | `test_policy` | Authority / death / session / re-arm unit checks |
 
 ## Linux (tonight, no SDP required)
@@ -62,6 +62,14 @@ supervisor stderr to a file on /data):
 | State-change logging, 4 busy loops | 249.99 Hz | 8.1 µs | 4425 µs | 10.1 / 91.1 / 1197 µs | 0 |
 | `--verbose` (line per command), idle, 10 s | 249.99 Hz | 33.8 µs | 5003 µs | 10.0 / 2206 / 5002 µs | 1 send timeout |
 
+### Laptop simulator link (UDP 47470)
+
+1. Laptop: in the dashboard click **Use Raspberry Pi**. The lab binds UDP 47470
+   (the dashboard stays on 127.0.0.1:4747). Windows needs an inbound rule for
+   UDP 47470 scoped to the Pi's address.
+2. Pi: `scripts/run_pi.sh --lab <laptop-ip>:47470` (add `--seconds N` to stop on its own).
+3. Click **Explicit re-arm**. Fault presets (dropout, 300 ms delay) act on the
+   responses, so the real supervisor fades and disarms. Wire format: `PROTOCOL.md`.
 ### Bring-up order
 
 1. `make test` on laptop (policy parity with host simulator)

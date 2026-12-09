@@ -86,6 +86,25 @@ const EMPTY: RuntimeSnapshot = {
   },
   events: [],
   canRearm: false,
+  piLink: {
+    enabled: false,
+    port: 47470,
+    active: false,
+    peer: null,
+    sessionId: 0,
+    packets: 0,
+    responses: 0,
+    rateHz: 0,
+    lastAgeMs: null,
+    rearmToken: 0,
+    disarmToken: 0,
+    fades: 0,
+    disarms: 0,
+    staleRequests: 0,
+    maxInfoAgeMs: 0,
+    supervisorDown: false,
+    error: null,
+  },
 };
 
 export function GuardianDashboard() {
@@ -136,7 +155,7 @@ export function GuardianDashboard() {
       snapshot?: RuntimeSnapshot;
     };
     if (!res.ok) {
-      setMessage(data.error ?? "Request failed");
+      setMessage(data.error ?? data.reason ?? "Request failed");
       return;
     }
     if (data.reason) setMessage(data.reason);
@@ -154,6 +173,7 @@ export function GuardianDashboard() {
   }
 
   const sample = snap.sample;
+  const pi = snap.piLink;
   const armColor =
     sample.armState === "ARMED"
       ? "bg-emerald-700 text-white"
@@ -186,6 +206,12 @@ export function GuardianDashboard() {
             <Badge variant="secondary" className="font-mono">
               session {sample.sessionId}
             </Badge>
+            <Badge
+              variant={pi.enabled && pi.active ? "default" : "outline"}
+              className="font-mono"
+            >
+              {pi.enabled ? (pi.active ? "Raspberry Pi live" : "waiting for Pi") : "host mock"}
+            </Badge>
           </div>
         </div>
       </header>
@@ -209,6 +235,48 @@ export function GuardianDashboard() {
         </section>
 
         <aside className="space-y-6">
+          <div className="rounded-2xl border border-[color:var(--g-line)] bg-[color:var(--g-panel)] p-5">
+            <div className="flex items-center justify-between gap-3">
+              <p className="font-mono text-[11px] tracking-[0.18em] text-[color:var(--g-mute)] uppercase">
+                Raspberry Pi link · UDP {pi.port}
+              </p>
+              <Button
+                size="sm"
+                variant={pi.enabled ? "outline" : "default"}
+                onClick={() => void post({ action: "pilink", enabled: !pi.enabled })}
+              >
+                {pi.enabled ? "Use host mock" : "Use Raspberry Pi"}
+              </Button>
+            </div>
+            {pi.enabled ? (
+              <dl className="mt-4 grid grid-cols-2 gap-3 font-mono text-sm">
+                <Stat label="peer" value={pi.peer ?? "—"} />
+                <Stat
+                  label="rate"
+                  value={pi.active ? `${pi.rateHz.toFixed(0)} Hz` : "silent"}
+                />
+                <Stat label="Pi session" value={`${pi.sessionId || "—"}`} />
+                <Stat
+                  label="last packet"
+                  value={pi.lastAgeMs == null ? "—" : `${fmt(pi.lastAgeMs)} ms`}
+                />
+                <Stat label="fades / disarms" value={`${pi.fades} / ${pi.disarms}`} />
+                <Stat label="max info age" value={`${fmt(pi.maxInfoAgeMs)} ms`} />
+              </dl>
+            ) : (
+              <p className="mt-3 text-sm text-[color:var(--g-mute)]">
+                Off: the host mock runs the loop. On: <code className="font-mono">guardian_rt --lab</code>{" "}
+                on the Pi drives this simulator and the Pi supervisor&apos;s
+                decisions show here.
+              </p>
+            )}
+            {pi.supervisorDown && (
+              <p className="mt-3 text-sm text-rose-800">
+                guardian_rt cannot reach guardian_supervisor.
+              </p>
+            )}
+          </div>
+
           <div className="rounded-2xl border border-[color:var(--g-line)] bg-[color:var(--g-panel)] p-5">
             <p className="font-mono text-[11px] tracking-[0.18em] text-[color:var(--g-mute)] uppercase">
               Fault presets
@@ -396,9 +464,9 @@ export function GuardianDashboard() {
 
       <footer className="mx-auto max-w-6xl px-5 pb-10 text-sm text-[color:var(--g-mute)] md:px-8">
         Host mock of <code className="font-mono">guardian_rt</code> +{" "}
-        <code className="font-mono">guardian_supervisor</code>. Raspberry Pi /
-        Pico / native QNX IPC comes next; this lab locks the message contract
-        and fault evidence first.
+        <code className="font-mono">guardian_supervisor</code>, or the real
+        QNX processes on the Raspberry Pi over UDP. The Pico encoder and motor
+        come next.
       </footer>
     </div>
   );
