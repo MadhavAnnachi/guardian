@@ -93,6 +93,37 @@ addresses are additive.
 - Windows uses the alternate address after the DHCP timeout (about a minute
   after the cable comes up); `ipconfig` shows `10.47.0.1` on the adapter.
 
+### Link quality: telling bad Wi-Fi from bad code
+
+Symptom: information age of seconds (rising for a few seconds, then dropping at
+once) and `STALE_INFO` disarms in a `run_pi.sh` run. Seen once on 2026-12-09
+~15:51 ET, over home Wi-Fi, never again afterwards. What was measured:
+
+| When (ET) | Measurement | Result |
+| --- | --- | --- |
+| 15:51 | `run_pi.sh --host`, 20 s | info age 0.9 s rising to 4.2 s, then 4 ms at t=11 s when a backlog arrived; 3745 of 4924 requests above the 80 ms fade threshold; Pi stayed DISARMED |
+| 15:53 | Pi to laptop ping, 30 | avg 230 ms, max 1022 ms |
+| 15:53 | Pi to home router ping, 15 | avg 83 ms, max 261 ms (laptop not involved) |
+| 22:19 | `tools/udp_rtt.py`, 250 Hz, 30 s, raw UDP | 7500 of 7500 back, p50 3.0, p99 7.3, max 34 ms |
+| 22:20 | `run_pi.sh --host`, lab info age, 24 s | p50 4, p99 8, max 36 ms |
+| 22:21 | `run_pi.sh --host`, 60 s, Pi's own 1 Hz log | p50 4, p99 8, max 12 ms, 0 fades, 0 disarms |
+| 22:24 | same, 60 s | Pi log p50 4, p90 8, p99 44, max 72 ms (two ~100 ms Wi-Fi hiccups, recovered in 1 s); 0 fades, 0 disarms |
+| 22:26 | same, 60 s, after the changes below | Pi log p50 4, p90 8, p99 24, max 40 ms; lab view p50 4, p99 28, max 72 ms; 0 fades, 0 disarms; preflight ping avg/max 4.0/4.7 ms |
+
+The slow pings to the router prove the stall was in the Pi's radio hop (the
+laptop was on Ethernet), and the same lab process and code gave 4 / 8 ms later,
+so the lab (Node event loop, SSE clients) was not the cause. Wi-Fi queues
+datagrams during a stall and releases them in a burst; the Pi drains the whole
+socket every 4 ms tick (up to 1024 datagrams) and always forwards the newest
+echo, so age recovers on the first tick after the burst. A disarm during the
+stall is the supervisor doing its job.
+
+To check a link: on the laptop `python qnx/tools/udp_echo.py 47470 120` (lab
+link off), on the Pi `python3 tools/udp_rtt.py <laptop-ip> 47470 30 250`.
+`run_pi.sh` also pings the laptop first and warns when the average is above
+20 ms or the maximum above 100 ms (`LINK_CHECK=0` skips it). The direct cable
+(`--cable`) avoids the Wi-Fi hop entirely.
+
 ### Bring-up order
 
 1. `make test` on laptop (policy parity with host simulator)

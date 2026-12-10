@@ -71,7 +71,10 @@ int guardian_udp_poll_response(
     uint32_t session_id,
     guardian_udp_response_t *out) {
   int got = 0;
-  for (int i = 0; i < 64; ++i) {
+  /* A Wi-Fi stall can release hundreds of queued datagrams at once. Drain the
+   * whole backlog in one tick (EAGAIN ends the loop early, so the bound only
+   * matters in a burst) so the newest echo wins immediately and age recovers. */
+  for (int i = 0; i < 1024; ++i) {
     guardian_udp_response_t r;
     const ssize_t n = recv(u->fd, &r, sizeof(r), 0);
     if (n < 0) {

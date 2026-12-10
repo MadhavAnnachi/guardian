@@ -28,7 +28,7 @@
 # Environment overrides:
 #   SUP_PRIO (20)  RT_PRIO (15)  SUP_ARGS ("")  e.g. SUP_ARGS="--verbose"
 #   GUARDIAN_BIN (bin/pi)  GUARDIAN_LOGS (../logs)  USE_SUDO (auto|never)
-#   GUARDIAN_HOST ("")  GUARDIAN_PORT (47470)
+#   GUARDIAN_HOST ("")  GUARDIAN_PORT (47470)  LINK_CHECK (1; 0 skips the ping preflight)
 
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 BIN=${GUARDIAN_BIN:-$HERE/bin/pi}
@@ -76,6 +76,27 @@ if [ -n "$LAB_HOST" ]; then
     esac
     set -- --lab "$LAB_HOST" "$@"
     echo "run_pi: laptop simulator at $LAB_HOST" >&2
+  fi
+fi
+
+# Link preflight: a slow or lossy Wi-Fi hop shows up as multi-second information
+# ages and STALE_INFO disarms that no code change can fix. Three pings to the
+# laptop make that visible before the run. LINK_CHECK=0 skips it.
+LAB_TARGET=""
+prev=""
+for a in "$@"; do
+  [ "$prev" = --lab ] && LAB_TARGET=${a%%:*}
+  prev=$a
+done
+if [ -n "$LAB_TARGET" ] && [ "${LINK_CHECK:-1}" != 0 ]; then
+  stats=$(ping -c 3 -t 6 "$LAB_TARGET" 2>&1 | awk '/round-trip/ { split($0, p, "="); split(p[2], v, "/"); printf "%.1f %.1f", v[2], v[3] }')
+  if [ -z "$stats" ]; then
+    echo "run_pi: WARNING no ping reply from $LAB_TARGET (wrong address, cable, or firewall?)" >&2
+  else
+    echo "run_pi: ping $LAB_TARGET avg/max ms: $(echo "$stats" | awk '{print $1 "/" $2}')" >&2
+    if [ -n "$(echo "$stats" | awk '$1 > 20 || $2 > 100 { print "bad" }')" ]; then
+      echo "run_pi: WARNING slow link to the laptop; expect STALE_INFO (try the cable: --cable)" >&2
+    fi
   fi
 fi
 
